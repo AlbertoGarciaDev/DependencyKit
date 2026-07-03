@@ -1,13 +1,43 @@
 # ``DependencyKit``
 
-<!--@START_MENU_TOKEN@-->Summary<!--@END_MENU_TOKEN@-->
+Un framework de inyección de dependencias tipo-seguro para Swift.
 
 ## Overview
 
-<!--@START_MENU_TOKEN@-->Text<!--@END_MENU_TOKEN@-->
+DependencyKit proporciona un ``Container`` centralizado para registrar y resolver 
+dependencias mediante extensiones tipadas con KeyPaths. Sin strings mágicos, con 
+autocompletado nativo de Xcode y verificación en tiempo de compilación.
+
+```swift
+extension Container {
+    var authService: Factory<AuthService> {
+        Factory(scope: .singleton) { KeychainAuthService() }
+    }
+}
+
+class ProfileViewModel {
+    @Injected(\.authService) private var auth
+}
+```
 
 ## Topics
 
-### <!--@START_MENU_TOKEN@-->Group<!--@END_MENU_TOKEN@-->
+### Primeros pasos
 
-- <!--@START_MENU_TOKEN@-->``Symbol``<!--@END_MENU_TOKEN@-->
+- <doc:GettingStarted>
+
+### Container y fábrica
+
+- ``Container``
+- ``Factory``
+- ``Scope``
+
+### Ensamblaje por módulo
+
+- ``ModuleAssembly``
+
+### Property Wrappers
+
+- ``Injected``
+- ``LazyInjected``
+- ``WeakInjected``
