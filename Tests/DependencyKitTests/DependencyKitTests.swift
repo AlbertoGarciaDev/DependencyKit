@@ -7,47 +7,39 @@
 
 import Testing
 import Foundation
-import DependencyKit // Cambia por el nombre de tu módulo
+import DependencyKit
 
-// MARK: - Tipos de Prueba
+// MARK: - Tipos de prueba
 
-private protocol TestServiceProtocol: Sendable {
-    var id: UUID { get }
-}
-
-private final class TestService: TestServiceProtocol, @unchecked Sendable {
-    let id = UUID()
-}
-
-private final class MockService: TestServiceProtocol, @unchecked Sendable {
+private final class TestService: @unchecked Sendable {
     let id = UUID()
 }
 
 private final class ParentService: @unchecked Sendable {
     let child1: TestService
     let child2: TestService
-    
+
     init(child1: TestService, child2: TestService) {
         self.child1 = child1
         self.child2 = child2
     }
 }
 
-// MARK: - Registro en el Contenedor para Tests
+// MARK: - Registro en Container para tests
 
 extension Container {
     fileprivate var transientService: Factory<TestService> {
         Factory(scope: .transient) { TestService() }
     }
-    
+
     fileprivate var singletonService: Factory<TestService> {
         Factory(scope: .singleton) { TestService() }
     }
-    
+
     fileprivate var graphService: Factory<TestService> {
         Factory(scope: .graph) { TestService() }
     }
-    
+
     fileprivate var parentService: Factory<ParentService> {
         Factory(scope: .transient) {
             ParentService(
@@ -58,128 +50,146 @@ extension Container {
     }
 }
 
-@Suite("DependencyKit Core Tests", .serialized) // Serialized para evitar colisiones al mutar el shared container
+// MARK: - Tests
+
+@Suite("DependencyKit Core Tests", .serialized)
 struct DependencyKitTests {
-    
-    // Ejecutamos reset antes de cada prueba para garantizar aislamiento total
-    init() {
-        Container.shared.reset()
-    }
-    
-    // MARK: - Scope Tests
-    
-    @Test("Transient Scope: Debe crear una instancia nueva en cada resolución")
+
+    init() { Container.shared.reset() }
+
+    // MARK: Scope
+
+    @Test("Transient: crea instancia nueva en cada resolución")
     func testTransientScope() {
-        let instance1 = Container.shared.resolve(\.transientService)
-        let instance2 = Container.shared.resolve(\.transientService)
-        
-        #expect(instance1 !== instance2, "Transient debe generar diferentes referencias de memoria")
-        #expect(instance1.id != instance2.id)
+        let a = Container.shared.resolve(\.transientService)
+        let b = Container.shared.resolve(\.transientService)
+        #expect(a !== b)
+        #expect(a.id != b.id)
     }
-    
-    @Test("Singleton Scope: Debe devolver exactamente la misma instancia")
+
+    @Test("Singleton: devuelve la misma instancia siempre")
     func testSingletonScope() {
-        let instance1 = Container.shared.resolve(\.singletonService)
-        let instance2 = Container.shared.resolve(\.singletonService)
-        
-        #expect(instance1 === instance2, "Singleton debe devolver la misma referencia de memoria")
-        #expect(instance1.id == instance2.id)
+        let a = Container.shared.resolve(\.singletonService)
+        let b = Container.shared.resolve(\.singletonService)
+        #expect(a === b)
+        #expect(a.id == b.id)
     }
-    
-    @Test("Graph Scope: Debe compartir instancia en el mismo árbol, pero crear nuevas en árboles distintos")
+
+    @Test("Graph: comparte instancia en el mismo árbol, nueva en árboles distintos")
     func testGraphScope() {
-        // 1. Resolvemos el padre, que pide dos hijos al contenedor
         let parent = Container.shared.resolve(\.parentService)
-        
-        // Verificamos que dentro del MISMO árbol de resolución, la instancia es compartida
-        #expect(parent.child1 === parent.child2, "Graph debe compartir la instancia dentro de la misma resolución")
-        
-        // 2. Resolvemos un hijo de manera independiente (nuevo árbol)
-        let newChild = Container.shared.resolve(\.graphService)
-        
-        // Verificamos que el caché del grafo se destruyó correctamente
-        #expect(parent.child1 !== newChild, "Graph debe crear una nueva instancia en un árbol de resolución distinto")
+        #expect(parent.child1 === parent.child2)
+
+        let standalone = Container.shared.resolve(\.graphService)
+        #expect(parent.child1 !== standalone)
     }
-    
-    // MARK: - Mocks & Overrides Tests
-    
-    @Test("Test Mocking: Debe sobrescribir la dependencia en modo DEBUG")
-    func testMockRegistration() {
-        // Registramos un mock
-        Container.shared.registerMock(for: \.transientService) {
-            // Un pequeño truco: como esperamos TestService, devolvemos uno con un ID conocido
-            // o simplemente verificamos que la clausura se ejecuta.
-            // Para ser más estrictos, si inyectamos protocolos, validamos el casteo.
-            TestService()
+
+    // MARK: Override
+
+    @Test("Override: ejecuta el factory registrado en lugar del original")
+    func testOverride() {
+        nonisolated(unsafe) var executed = false
+        Container.shared.override(for: \.transientService) {
+            executed = true
+            return TestService()
         }
-        
-        let instance = Container.shared.resolve(\.transientService)
-        #expect(instance != nil) // Valida que resolvió el objeto
-        
-        // Limpiamos
-        Container.shared.reset()
+        _ = Container.shared.resolve(\.transientService)
+        #expect(executed)
     }
-    
-    @Test("Reset: Debe limpiar todos los mocks y cachés")
+
+    @Test("Reset: limpia caches y overrides")
     func testReset() {
-        // 1. Forzamos la creación de un singleton
-        let instance1 = Container.shared.resolve(\.singletonService)
-        
-        // 2. Reseteamos el contenedor
+        let before = Container.shared.resolve(\.singletonService)
         Container.shared.reset()
-        
-        // 3. Volvemos a pedir el singleton
-        let instance2 = Container.shared.resolve(\.singletonService)
-        
-        // 4. Deberían ser distintos porque el caché del singleton se destruyó
-        #expect(instance1 !== instance2, "El reset debe limpiar el caché global de Singletons")
+        let after = Container.shared.resolve(\.singletonService)
+        #expect(before !== after)
     }
-    
-    // MARK: - Concurrency & Thread-Safety Tests
-    
-    @Test("Concurrencia: Debe soportar resolución masiva simultánea sin crash y respetando el Scope")
-    func testThreadSafetyModern() async {
-        let iterations = 1000
-        
-        // 1. Usamos un Actor para proteger la mutación del array de manera nativa en Swift 6
-        actor ResultCollector {
-            var results: [TestService] = []
-            
-            func add(_ instance: TestService) {
-                results.append(instance)
-            }
-            
-            func getAll() -> [TestService] {
-                return results
-            }
+
+    // MARK: Property Wrappers
+
+    @Test("@Injected: resuelve al inicializar el tipo contenedor")
+    func testInjectedResolvesEagerly() {
+        struct Consumer { @Injected(\.singletonService) var service }
+        let a = Consumer()
+        let b = Consumer()
+        #expect(a.service === b.service)
+    }
+
+    @Test("@LazyInjected: difiere la resolución al primer acceso")
+    func testLazyInjectedDefersResolution() {
+        nonisolated(unsafe) var callCount = 0
+        Container.shared.override(for: \.transientService) {
+            callCount += 1
+            return TestService()
         }
-        
-        let collector = ResultCollector()
-        
-        // 2. Usamos TaskGroup para la concurrencia estructurada
+        struct Consumer { @LazyInjected(\.transientService) var service }
+        var consumer = Consumer()
+
+        #expect(callCount == 0, "No debe resolver en init")
+        _ = consumer.service
+        #expect(callCount == 1, "Debe resolver en primer acceso")
+        _ = consumer.service
+        #expect(callCount == 1, "No debe resolver de nuevo")
+    }
+
+    @Test("@WeakInjected: singleton permanece válido mientras el container vive")
+    func testWeakInjectedWithSingleton() {
+        struct Consumer { @WeakInjected(\.singletonService) var service }
+        let consumer = Consumer()
+        #expect(consumer.service != nil)
+    }
+
+    @Test("@WeakInjected: libera la referencia cuando el último strong owner desaparece")
+    func testWeakInjectedReleasesWithTransient() {
+        var strongRef: TestService? = TestService()
+        Container.shared.override(for: \.transientService) { [weak strongRef] in
+            strongRef! // safe: strongRef vive durante la resolución inicial
+        }
+        struct Consumer { @WeakInjected(\.transientService) var service }
+        var consumer = Consumer()
+
+        #expect(consumer.service != nil)
+        strongRef = nil
+        #expect(consumer.service == nil)
+    }
+
+    // MARK: ModuleAssembly
+
+    @Test("ModuleAssembly: llama assemble en cada módulo registrado")
+    func testAssemblyComposition() {
+        final class TrackingAssembly: ModuleAssembly, @unchecked Sendable {
+            var assembled = false
+            func assemble(container: Container) { assembled = true }
+        }
+        let a = TrackingAssembly()
+        let b = TrackingAssembly()
+        Container.shared.assemble(using: [a, b])
+        #expect(a.assembled && b.assembled)
+    }
+
+    // MARK: Concurrency
+
+    @Test("Concurrencia: resolución masiva simultánea respetando singleton")
+    func testThreadSafety() async {
+        actor Collector {
+            var items: [TestService] = []
+            func add(_ item: TestService) { items.append(item) }
+            func all() -> [TestService] { items }
+        }
+        let collector = Collector()
+
         await withTaskGroup(of: Void.self) { group in
-            for _ in 0..<iterations {
+            for _ in 0..<1_000 {
                 group.addTask {
-                    // El contenedor resuelve la dependencia
                     let instance = Container.shared.resolve(\.singletonService)
-                    // El actor encola y guarda el resultado de forma segura
                     await collector.add(instance)
                 }
             }
         }
-        
-        // 3. Obtenemos los resultados finales del actor
-        let finalResults = await collector.getAll()
-        
-        // 4. Aserciones
-        #expect(finalResults.count == iterations)
-        
-        guard let firstInstance = finalResults.first else {
-            Issue.record("No se generaron resultados")
-            return
-        }
-        
-        let allIdentical = finalResults.allSatisfy { $0 === firstInstance }
-        #expect(allIdentical, "Múltiples singletons creados bajo estrés. El candado falló.")
+
+        let results = await collector.all()
+        #expect(results.count == 1_000)
+        guard let first = results.first else { return }
+        #expect(results.allSatisfy { $0 === first })
     }
 }
