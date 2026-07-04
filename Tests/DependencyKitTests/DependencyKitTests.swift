@@ -61,18 +61,18 @@ struct DependencyKitTests {
 
     @Test("Transient: crea instancia nueva en cada resolución")
     func testTransientScope() {
-        let a = Container.shared.resolve(\.transientService)
-        let b = Container.shared.resolve(\.transientService)
-        #expect(a !== b)
-        #expect(a.id != b.id)
+        let first = Container.shared.resolve(\.transientService)
+        let second = Container.shared.resolve(\.transientService)
+        #expect(first !== second)
+        #expect(first.id != second.id)
     }
 
     @Test("Singleton: devuelve la misma instancia siempre")
     func testSingletonScope() {
-        let a = Container.shared.resolve(\.singletonService)
-        let b = Container.shared.resolve(\.singletonService)
-        #expect(a === b)
-        #expect(a.id == b.id)
+        let first = Container.shared.resolve(\.singletonService)
+        let second = Container.shared.resolve(\.singletonService)
+        #expect(first === second)
+        #expect(first.id == second.id)
     }
 
     @Test("Graph: comparte instancia en el mismo árbol, nueva en árboles distintos")
@@ -110,9 +110,9 @@ struct DependencyKitTests {
     @Test("@Injected: resuelve al inicializar el tipo contenedor")
     func testInjectedResolvesEagerly() {
         struct Consumer { @Injected(\.singletonService) var service }
-        let a = Consumer()
-        let b = Consumer()
-        #expect(a.service === b.service)
+        let first = Consumer()
+        let second = Consumer()
+        #expect(first.service === second.service)
     }
 
     @Test("@LazyInjected: difiere la resolución al primer acceso")
@@ -161,10 +161,10 @@ struct DependencyKitTests {
             var assembled = false
             func assemble(container: Container) { assembled = true }
         }
-        let a = TrackingAssembly()
-        let b = TrackingAssembly()
-        Container.shared.assemble(using: [a, b])
-        #expect(a.assembled && b.assembled)
+        let first = TrackingAssembly()
+        let second = TrackingAssembly()
+        Container.shared.assemble(using: [first, second])
+        #expect(first.assembled && second.assembled)
     }
 
     // MARK: Concurrency
