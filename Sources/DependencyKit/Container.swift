@@ -7,52 +7,67 @@
 
 import Foundation
 
+/// El contenedor central de dependencias.
+///
+/// Registra factories mediante extensiones tipadas y las resuelve
+/// respetando el ``Scope`` definido. Thread-safe.
+///
+/// ```swift
+/// extension Container {
+///     var authService: Factory<AuthService> {
+///         Factory(scope: .singleton) { KeychainAuthService() }
+///     }
+/// }
+///
+/// let service = Container.shared.resolve(\.authService)
+/// ```
 public final class Container: @unchecked Sendable {
+
+    /// El container compartido de la aplicación.
     public static let shared = Container()
-    
+
+    // ponytail: NSRecursiveLock requerido — factory evaluation es re-entrante por graph scope
     private let lock = NSRecursiveLock()
-    
+
     private var singletonCache: [ObjectIdentifier: Any] = [:]
     private var graphCache: [ObjectIdentifier: Any] = [:]
     private var resolving: Set<ObjectIdentifier> = []
     private var graphDepth = 0
-    
-    #if DEBUG
     private var overrides: [ObjectIdentifier: Any] = [:]
-    #endif
-    
+
+    /// Crea un container independiente. Útil para testing sin afectar `Container.shared`.
     public init() {}
-    
+
+    /// Resuelve una dependencia registrada.
+    /// - Parameter keyPath: KeyPath a la factory definida en una extensión de `Container`.
+    /// - Returns: La instancia resuelta según el scope configurado.
     public func resolve<T>(_ keyPath: KeyPath<Container, Factory<T>>) -> T {
         let identifier = ObjectIdentifier(keyPath)
-        
-        // --- 1. FAST PATH (Lectura ultrarrápida sin retener el lock) ---
+
+        // --- 1. FAST PATH ---
         lock.lock()
-        #if DEBUG
-        if let mockFactory = overrides[identifier] as? @Sendable () -> T {
+        if let overrideFactory = overrides[identifier] as? @Sendable () -> T {
             lock.unlock()
-            return mockFactory()
+            return overrideFactory()
         }
-        #endif
-        
+
         let factoryDef = self[keyPath: keyPath]
-        
+
         if factoryDef.scope == .singleton, let cached = singletonCache[identifier] as? T {
             lock.unlock()
             return cached
         }
         lock.unlock()
-        
-        // --- 2. SLOW PATH (Creación y resolución segura de grafos) ---
+
+        // --- 2. SLOW PATH ---
         lock.lock()
         defer { lock.unlock() }
-        
-        // Double-Check: Otro hilo pudo haberlo creado mientras este esperaba el candado
+
+        // Double-check: otro hilo pudo crear la instancia mientras esperaba el lock
         if factoryDef.scope == .singleton, let cached = singletonCache[identifier] as? T {
             return cached
         }
-        
-        // Lógica del Graph Scope
+
         graphDepth += 1
         defer {
             graphDepth -= 1
@@ -61,38 +76,47 @@ public final class Container: @unchecked Sendable {
                 resolving.removeAll()
             }
         }
-        
+
         if factoryDef.scope == .graph, let cached = graphCache[identifier] as? T {
             return cached
         }
-        
-        // Prevención de dependencias cíclicas reales
+
         guard !resolving.contains(identifier) else {
-            fatalError("DependencyKit: 🛑 Dependencia cíclica real detectada en \(keyPath).")
+            fatalError("DependencyKit: 🛑 Dependencia cíclica detectada en \(keyPath).")
         }
         resolving.insert(identifier)
-        
-        // Instanciación
+
         let instance = factoryDef.evaluate()
         resolving.remove(identifier)
-        
-        // Almacenamiento según el Scope
+
         switch factoryDef.scope {
         case .singleton: singletonCache[identifier] = instance
         case .graph:     graphCache[identifier] = instance
         case .transient: break
         }
-        
+
         return instance
     }
-    
-    #if DEBUG
-    public func registerMock<T>(for keyPath: KeyPath<Container, Factory<T>>, factory: @escaping @Sendable () -> T) {
+
+    /// Registra un factory alternativo para una dependencia.
+    ///
+    /// Usa esto en assemblies de testing o configuración por ambiente.
+    ///
+    /// ```swift
+    /// Container.shared.override(for: \.networkService) { MockNetworkService() }
+    /// ```
+    public func override<T>(
+        for keyPath: KeyPath<Container, Factory<T>>,
+        with factory: @escaping @Sendable () -> T
+    ) {
         lock.lock()
         defer { lock.unlock() }
         overrides[ObjectIdentifier(keyPath)] = factory
     }
-    
+
+    /// Elimina todos los overrides y limpia todos los caches.
+    ///
+    /// Llama esto en `init()` de cada test suite para garantizar aislamiento.
     public func reset() {
         lock.lock()
         overrides.removeAll()
@@ -102,5 +126,4 @@ public final class Container: @unchecked Sendable {
         graphDepth = 0
         lock.unlock()
     }
-    #endif
 }
