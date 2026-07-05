@@ -15,6 +15,10 @@ private final class TestService: @unchecked Sendable {
     let id = UUID()
 }
 
+private enum TestPreviewMarker {
+    static let instance = TestService()
+}
+
 private final class ParentService: @unchecked Sendable {
     let child1: TestService
     let child2: TestService
@@ -38,6 +42,11 @@ extension Container {
 
     fileprivate var graphService: Factory<TestService> {
         Factory(scope: .graph) { TestService() }
+    }
+
+    fileprivate var previewableService: Factory<TestService> {
+        Factory(scope: .transient) { TestService() }
+            .onPreview { TestPreviewMarker.instance }
     }
 
     fileprivate var parentService: Factory<ParentService> {
@@ -95,6 +104,15 @@ struct DependencyKitTests {
         }
         _ = Container.shared.resolve(\.transientService)
         #expect(executed)
+    }
+
+    @Test("onPreview: usa el factory de preview cuando XCODE_RUNNING_FOR_PREVIEWS=1")
+    func testOnPreviewUsedDuringPreviews() {
+        setenv("XCODE_RUNNING_FOR_PREVIEWS", "1", 1)
+        defer { unsetenv("XCODE_RUNNING_FOR_PREVIEWS") }
+
+        let resolved = Container.shared.resolve(\.previewableService)
+        #expect(resolved === TestPreviewMarker.instance)
     }
 
     @Test("Reset: limpia caches y overrides")

@@ -30,14 +30,14 @@ struct DependencyKitUITests {
 
     init() { Container.shared.reset() }
 
-    @Test("InjectedState: container resuelve el mismo singleton en accesos repetidos")
+    @Test("Container: resuelve el mismo Observable singleton en accesos repetidos")
     func testResolvesConsistently() {
         let vm1 = Container.shared.resolve(\.testViewModel)
         let vm2 = Container.shared.resolve(\.testViewModel)
         #expect(vm1 === vm2)
     }
 
-    @Test("InjectedState: container diferente produce instancia diferente")
+    @Test("Container: instancia independiente por container")
     func testCustomContainerIsIndependent() {
         let custom = Container()
         let shared = Container.shared.resolve(\.testViewModel)
@@ -45,7 +45,7 @@ struct DependencyKitUITests {
         #expect(shared !== fromCustom)
     }
 
-    @Test("InjectedState: override aplica correctamente")
+    @Test("Container: override aplica sobre un tipo Observable")
     func testOverride() {
         nonisolated(unsafe) var executed = false
         Container.shared.override(for: \.testViewModel) {

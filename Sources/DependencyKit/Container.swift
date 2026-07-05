@@ -102,6 +102,10 @@ public final class Container: @unchecked Sendable {
     ///
     /// Usa esto en assemblies de testing o configuración por ambiente.
     ///
+    /// - Note: El override ignora `singletonCache`/`graphCache` por completo — la closure
+    ///   se ejecuta en cada `resolve` para ese keyPath, así que un override sobre un factory
+    ///   `.singleton` produce una instancia nueva cada vez, no una cacheada.
+    ///
     /// ```swift
     /// Container.shared.override(for: \.networkService) { MockNetworkService() }
     /// ```
