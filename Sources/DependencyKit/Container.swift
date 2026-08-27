@@ -29,11 +29,23 @@ public final class Container: @unchecked Sendable {
     // ponytail: NSRecursiveLock requerido — factory evaluation es re-entrante por graph scope
     private let lock = NSRecursiveLock()
 
-    private var singletonCache: [ObjectIdentifier: Any] = [:]
-    private var graphCache: [ObjectIdentifier: Any] = [:]
-    private var resolving: Set<ObjectIdentifier> = []
+    // NOTA: las claves de estos diccionarios son `AnyKeyPath` (Hashable/Equatable por valor),
+    // NO `ObjectIdentifier(keyPath)`. `ObjectIdentifier` compara identidad de objeto, y dos
+    // literales `\.factory` sintácticamente idénticos que resuelven a la MISMA computed
+    // property NO garantizan la misma identidad de objeto KeyPath entre unidades de
+    // compilación distintas (archivos distintos, y con más razón módulos distintos) — es un
+    // detalle de implementación del compilador, no un contrato. Verificado empíricamente: el
+    // mismo `\.foo` referenciado desde dos archivos de UN SOLO módulo ya produce
+    // `ObjectIdentifier`s distintos. Esto rompía `override(for:)`/el cache de `.singleton`
+    // silenciosamente en cualquier resolución que cruzara de archivo — exactamente el patrón
+    // real de esta librería (Factory declarada en un archivo, resuelta desde otro vía
+    // `@Injected`). `AnyKeyPath` es `Hashable` por el path que representa, no por identidad,
+    // así que compara correctamente sin importar en qué archivo/módulo se escribió el literal.
+    private var singletonCache: [AnyKeyPath: Any] = [:]
+    private var graphCache: [AnyKeyPath: Any] = [:]
+    private var resolving: Set<AnyKeyPath> = []
     private var graphDepth = 0
-    private var overrides: [ObjectIdentifier: Any] = [:]
+    private var overrides: [AnyKeyPath: Any] = [:]
 
     /// Crea un container independiente. Útil para testing sin afectar `Container.shared`.
     public init() {}
@@ -42,7 +54,7 @@ public final class Container: @unchecked Sendable {
     /// - Parameter keyPath: KeyPath a la factory definida en una extensión de `Container`.
     /// - Returns: La instancia resuelta según el scope configurado.
     public func resolve<T>(_ keyPath: KeyPath<Container, Factory<T>>) -> T {
-        let identifier = ObjectIdentifier(keyPath)
+        let identifier: AnyKeyPath = keyPath
 
         // --- 1. FAST PATH ---
         lock.lock()
@@ -115,7 +127,7 @@ public final class Container: @unchecked Sendable {
     ) {
         lock.lock()
         defer { lock.unlock() }
-        overrides[ObjectIdentifier(keyPath)] = factory
+        overrides[keyPath as AnyKeyPath] = factory
     }
 
     /// Elimina todos los overrides y limpia todos los caches.
