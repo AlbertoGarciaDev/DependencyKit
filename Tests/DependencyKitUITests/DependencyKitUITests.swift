@@ -8,6 +8,7 @@
 import Testing
 import DependencyKit
 import DependencyKitUI
+import DependencyKitTesting
 import Observation
 
 // MARK: - Tipos de prueba
@@ -25,7 +26,7 @@ private extension Container {
 
 // MARK: - Tests
 
-@Suite("DependencyKitUI Tests", .serialized)
+@Suite("DependencyKitUI Tests", .serialized, .isolatedContainer)
 struct DependencyKitUITests {
 
     init() { Container.shared.reset() }

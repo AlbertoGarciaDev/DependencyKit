@@ -8,6 +8,7 @@
 import Testing
 import Foundation
 import DependencyKit
+import DependencyKitTesting
 
 // MARK: - Tipos de prueba
 
@@ -61,7 +62,7 @@ extension Container {
 
 // MARK: - Tests
 
-@Suite("DependencyKit Core Tests", .serialized)
+@Suite("DependencyKit Core Tests", .serialized, .isolatedContainer)
 struct DependencyKitTests {
 
     init() { Container.shared.reset() }
