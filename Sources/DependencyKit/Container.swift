@@ -26,9 +26,6 @@ public final class Container: @unchecked Sendable {
     /// El container compartido de la aplicación.
     public static let shared = Container()
 
-    // ponytail: NSRecursiveLock requerido — factory evaluation es re-entrante por graph scope
-    private let lock = NSRecursiveLock()
-
     // NOTA: las claves de estos diccionarios son `AnyKeyPath` (Hashable/Equatable por valor),
     // NO `ObjectIdentifier(keyPath)`. `ObjectIdentifier` compara identidad de objeto, y dos
     // literales `\.factory` sintácticamente idénticos que resuelven a la MISMA computed
@@ -41,11 +38,36 @@ public final class Container: @unchecked Sendable {
     // real de esta librería (Factory declarada en un archivo, resuelta desde otro vía
     // `@Injected`). `AnyKeyPath` es `Hashable` por el path que representa, no por identidad,
     // así que compara correctamente sin importar en qué archivo/módulo se escribió el literal.
-    private var singletonCache: [AnyKeyPath: Any] = [:]
-    private var graphCache: [AnyKeyPath: Any] = [:]
-    private var resolving: Set<AnyKeyPath> = []
-    private var graphDepth = 0
-    private var overrides: [AnyKeyPath: Any] = [:]
+    //
+    // Todo el estado mutable vive en `Storage`, no directamente en `Container`, para poder
+    // sustituirlo por un storage aislado por Task en tests (ver `withIsolatedTestScope`) sin
+    // duplicar la lógica de `resolve`/`override`/`reset`.
+    private final class Storage: @unchecked Sendable {
+        // ponytail: NSRecursiveLock requerido — factory evaluation es re-entrante por graph scope
+        let lock = NSRecursiveLock()
+        var singletonCache: [AnyKeyPath: Any] = [:]
+        var graphCache: [AnyKeyPath: Any] = [:]
+        var resolving: Set<AnyKeyPath> = []
+        var graphDepth = 0
+        var overrides: [AnyKeyPath: Any] = [:]
+    }
+
+    private let baseStorage = Storage()
+
+    /// Storage activo para el árbol de Tasks actual. `nil` fuera de `withIsolatedTestScope`,
+    /// en cuyo caso se usa `baseStorage` (comportamiento normal, compartido globalmente).
+    ///
+    /// - Note: `isolatedStorage` es un `TaskLocal` a nivel de TIPO, no de instancia, así que
+    ///   `activeStorage` verifica identidad contra `Container.shared` antes de usarlo. Sin ese
+    ///   chequeo, cualquier `Container()` independiente creado dentro de un
+    ///   `withIsolatedTestScope` compartiría el storage aislado con `Container.shared` en vez
+    ///   de mantener el suyo propio — rompiendo la garantía de independencia entre instancias.
+    @TaskLocal private static var isolatedStorage: Storage?
+
+    private var activeStorage: Storage {
+        guard self === Container.shared else { return baseStorage }
+        return Self.isolatedStorage ?? baseStorage
+    }
 
     /// Crea un container independiente. Útil para testing sin afectar `Container.shared`.
     public init() {}
@@ -55,55 +77,56 @@ public final class Container: @unchecked Sendable {
     /// - Returns: La instancia resuelta según el scope configurado.
     public func resolve<T>(_ keyPath: KeyPath<Container, Factory<T>>) -> T {
         let identifier: AnyKeyPath = keyPath
+        let storage = activeStorage
 
         // --- 1. FAST PATH ---
-        lock.lock()
-        if let overrideFactory = overrides[identifier] as? @Sendable () -> T {
-            lock.unlock()
+        storage.lock.lock()
+        if let overrideFactory = storage.overrides[identifier] as? @Sendable () -> T {
+            storage.lock.unlock()
             return overrideFactory()
         }
 
         let factoryDef = self[keyPath: keyPath]
 
-        if factoryDef.scope == .singleton, let cached = singletonCache[identifier] as? T {
-            lock.unlock()
+        if factoryDef.scope == .singleton, let cached = storage.singletonCache[identifier] as? T {
+            storage.lock.unlock()
             return cached
         }
-        lock.unlock()
+        storage.lock.unlock()
 
         // --- 2. SLOW PATH ---
-        lock.lock()
-        defer { lock.unlock() }
+        storage.lock.lock()
+        defer { storage.lock.unlock() }
 
         // Double-check: otro hilo pudo crear la instancia mientras esperaba el lock
-        if factoryDef.scope == .singleton, let cached = singletonCache[identifier] as? T {
+        if factoryDef.scope == .singleton, let cached = storage.singletonCache[identifier] as? T {
             return cached
         }
 
-        graphDepth += 1
+        storage.graphDepth += 1
         defer {
-            graphDepth -= 1
-            if graphDepth == 0 {
-                graphCache.removeAll()
-                resolving.removeAll()
+            storage.graphDepth -= 1
+            if storage.graphDepth == 0 {
+                storage.graphCache.removeAll()
+                storage.resolving.removeAll()
             }
         }
 
-        if factoryDef.scope == .graph, let cached = graphCache[identifier] as? T {
+        if factoryDef.scope == .graph, let cached = storage.graphCache[identifier] as? T {
             return cached
         }
 
-        guard !resolving.contains(identifier) else {
+        guard !storage.resolving.contains(identifier) else {
             fatalError("DependencyKit: 🛑 Dependencia cíclica detectada en \(keyPath).")
         }
-        resolving.insert(identifier)
+        storage.resolving.insert(identifier)
 
         let instance = factoryDef.evaluate()
-        resolving.remove(identifier)
+        storage.resolving.remove(identifier)
 
         switch factoryDef.scope {
-        case .singleton: singletonCache[identifier] = instance
-        case .graph:     graphCache[identifier] = instance
+        case .singleton: storage.singletonCache[identifier] = instance
+        case .graph:     storage.graphCache[identifier] = instance
         case .transient: break
         }
 
@@ -125,21 +148,40 @@ public final class Container: @unchecked Sendable {
         for keyPath: KeyPath<Container, Factory<T>>,
         with factory: @escaping @Sendable () -> T
     ) {
-        lock.lock()
-        defer { lock.unlock() }
-        overrides[keyPath as AnyKeyPath] = factory
+        let storage = activeStorage
+        storage.lock.lock()
+        defer { storage.lock.unlock() }
+        storage.overrides[keyPath as AnyKeyPath] = factory
     }
 
     /// Elimina todos los overrides y limpia todos los caches.
     ///
     /// Llama esto en `init()` de cada test suite para garantizar aislamiento.
     public func reset() {
-        lock.lock()
-        overrides.removeAll()
-        resolving.removeAll()
-        graphCache.removeAll()
-        singletonCache.removeAll()
-        graphDepth = 0
-        lock.unlock()
+        let storage = activeStorage
+        storage.lock.lock()
+        storage.overrides.removeAll()
+        storage.resolving.removeAll()
+        storage.graphCache.removeAll()
+        storage.singletonCache.removeAll()
+        storage.graphDepth = 0
+        storage.lock.unlock()
+    }
+}
+
+extension Container {
+    /// Ejecuta `operation` con un estado de `Container.shared` completamente aislado y
+    /// privado al árbol de Tasks actual — ningún otro Task concurrente (incluyendo otras
+    /// suites de test corriendo en paralelo) puede ver ni verse afectado por los overrides,
+    /// caches o resets que ocurran dentro de `operation`.
+    ///
+    /// - Important: Pensado exclusivamente para aislamiento de tests bajo ejecución paralela
+    ///   de Swift Testing; no usar en producción.
+    public static func withIsolatedTestScope<T>(
+        _ operation: @Sendable () async throws -> T
+    ) async rethrows -> T {
+        try await $isolatedStorage.withValue(Storage()) {
+            try await operation()
+        }
     }
 }
