@@ -19,7 +19,8 @@ let package = Package(
     ],
     products: [
         .library(name: "DependencyKit", targets: ["DependencyKit"]),
-        .library(name: "DependencyKitUI", targets: ["DependencyKitUI"])
+        .library(name: "DependencyKitUI", targets: ["DependencyKitUI"]),
+        .library(name: "DependencyKitTesting", targets: ["DependencyKitTesting"])
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-docc-plugin", from: "1.4.0")
@@ -36,15 +37,26 @@ let package = Package(
             path: "Sources/DependencyKitUI",
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
+        .target(
+            name: "DependencyKitTesting",
+            dependencies: ["DependencyKit"],
+            path: "Sources/DependencyKitTesting",
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
         .testTarget(
             name: "DependencyKitTests",
-            dependencies: ["DependencyKit"],
+            dependencies: ["DependencyKit", "DependencyKitTesting"],
             path: "Tests/DependencyKitTests"
         ),
         .testTarget(
             name: "DependencyKitUITests",
-            dependencies: ["DependencyKitUI"],
+            dependencies: ["DependencyKitUI", "DependencyKitTesting"],
             path: "Tests/DependencyKitUITests"
+        ),
+        .testTarget(
+            name: "DependencyKitTestingTests",
+            dependencies: ["DependencyKit", "DependencyKitTesting"],
+            path: "Tests/DependencyKitTestingTests"
         )
     ]
 )
