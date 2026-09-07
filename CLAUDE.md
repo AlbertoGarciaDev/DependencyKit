@@ -87,14 +87,21 @@ class MyViewModel {
 ## 6. Testing
 
 - Framework: **Swift Testing** exclusivamente.
-- Cada test suite usa `.serialized` y `reset()` en `init()`.
+- Cada test suite usa `.serialized`, `.isolatedContainer` (de `DependencyKitTesting`) y `reset()` en `init()`.
 
 ```swift
-@Suite("Mi Suite", .serialized)
+import DependencyKitTesting
+
+@Suite("Mi Suite", .serialized, .isolatedContainer)
 struct MiTests {
     init() { Container.shared.reset() }
 }
 ```
+
+`.serialized` solo serializa los tests DENTRO de la misma suite — no evita que Swift Testing
+ejecute distintas suites en paralelo entre sí. `.isolatedContainer` cierra ese hueco: aísla el
+storage de `Container.shared` al árbol de Tasks de cada test vía `Container.withIsolatedTestScope`,
+así que overrides/caches de una suite nunca contaminan a otra suite corriendo concurrentemente.
 
 ---
 
